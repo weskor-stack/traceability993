@@ -27,6 +27,9 @@ import traceback
 import Attributes
 import Type_test
 
+## Configuración de la ventana de configuración
+from config.configuracion_window import ConfiguracionWindow
+
 def configurar_logging():
     """Configura el sistema de logging"""
     
@@ -312,6 +315,15 @@ button_show = ctk.CTkButton(master=frame, text="Show", width=80, command=ShowLab
 
 # lbl_history = ctk.CTkLabel(master=frame, text='History:')
 # lbl_history.place(x=80, y=310)
+
+# Botón de configuración (agregar después de crear frame y sus widgets)
+button_config = ctk.CTkButton(
+    master=frame,
+    text="⚙ Configuración",
+    width=120,
+    command=lambda: abrir_configuracion(),
+)
+button_config.place(x=1050, y=250)
 
 image_tesla = ctk.CTkImage(light_image=Image.open('tesla.png'),
                                     dark_image=Image.open('tesla.png'),
@@ -1777,6 +1789,32 @@ def check_exit():
     else:
         root.after(100, check_exit)
 
+def abrir_configuracion():
+    """Abre la ventana de configuración (una sola instancia)."""
+    global config_window
+
+    if config_window is not None and config_window.winfo_exists():
+        config_window.lift()
+        config_window.focus_force()
+        return
+
+    config_window = ConfiguracionWindow(
+        root,
+        on_model_change=refresh_active_model,
+    )
+
+
+def refresh_active_model():
+    """Refresca el nombre del modelo activo en la pantalla principal.
+    Se ejecuta cuando la pestaña de Modelos cambia el modelo habilitado."""
+    try:
+        result = conexion.model()  # (project, model, station)
+        if result and result[1]:
+            nuevo_modelo = result[1][1]  # (model_id, name, project_id)[1]
+            model_name.set(nuevo_modelo)
+            logging.info(f"Modelo activo actualizado en pantalla: {nuevo_modelo}")
+    except Exception as e:
+        logging.error(f"Error refrescando modelo activo: {e}")
 
 def application():
     if(host == server[0][1] and str(port) == str(server[0][0])):

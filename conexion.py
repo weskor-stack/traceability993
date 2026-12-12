@@ -972,6 +972,34 @@ def duration_horno(element, name_piece):
 
 
 ###
+def select_model(model):
+    with conn.cursor() as cur:
+        cur.execute("SELECT model_id, name, project_id FROM model WHERE name = %s", (model,))
+        search_models = cur.fetchall()
+
+        if not search_models:
+            return "0"
+
+        cur.execute("SELECT project_id FROM project WHERE status_id = 1")
+        project = cur.fetchone()
+        if not project:
+            return "0"
+
+        cur.execute("UPDATE model SET status_id = %s WHERE status_id = %s", (2, 1))
+        conn.commit()
+
+        cur.execute("UPDATE model SET status_id = %s WHERE status_id = %s AND name = %s", (1, 2, model))
+        conn.commit()
+
+       
+        cur.execute("SELECT model_id, name, project_id FROM model WHERE status_id = 1 AND project_id = %s", (project[0],))
+        models = cur.fetchall()
+
+        if not models:
+            return "0"
+        
+        return models[0]
+
 def stations():
     with conn.cursor() as cur:
         cur.execute('''SELECT station_id, station_key, station_name, status_id, type_station.ts_id, type_station.ts_name AS Name 
@@ -1162,3 +1190,215 @@ def configurador():
     except Exception as e:
         print(f"[ERROR] Error en función configurador(): {e}")
         return "FAILED"
+
+######## CONFIG PRODUCTION STATUS (ONLINE / OFFLINE) ########################
+def get_production_status():
+    """Lee el production_status_id actual (1=Online, 2=Offline).
+    Si no hay registro o falla, retorna 1 (Online) por defecto."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT production_status_id FROM configurator LIMIT 1")
+            row = cursor.fetchone()
+            if row and row[0] is not None:
+                return int(row[0])
+            return 1
+    except Exception:
+        return 1
+
+
+def save_production_status(status_id):
+    """Guarda el estado de producción en la tabla configurator.
+    1 = Online, 2 = Offline.
+    Si ya existe un registro solo se actualiza; si no, se inserta."""
+    if status_id not in (1, 2):
+        raise ValueError("Estado no válido (solo 1=Online o 2=Offline).")
+
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) FROM configurator")
+            existe = cursor.fetchone()[0] > 0
+
+            if existe:
+                cursor.execute(
+                    "UPDATE configurator SET production_status_id = %s",
+                    (status_id,),
+                )
+            else:
+                cursor.execute(
+                    "INSERT INTO configurator (production_status_id) VALUES (%s)",
+                    (status_id,),
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+######## CONFIG MATERIALES / PAQUETES ########################
+def get_materiales():
+    """Lista todos los materiales (más reciente primero)."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT material_id, serie, package_number, quantity_parts, status_id "
+                "FROM material ORDER BY material_id DESC"
+            )
+            return cursor.fetchall()
+    except Exception:
+        raise
+
+
+def get_material(serie):
+    """Busca un material por número de serie."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT material_id, serie, package_number, quantity_parts, status_id "
+                "FROM material WHERE serie = %s",
+                (serie.strip().upper(),),
+            )
+            return cursor.fetchone()
+    except Exception:
+        raise
+
+
+def save_material(serie, quantity_parts):
+    """Registra un nuevo material con status habilitado (1)."""
+    serie = serie.strip().upper()
+    if not serie:
+        raise ValueError("El número de serie no puede estar vacío.")
+
+    try:
+        quantity_parts = int(quantity_parts)
+    except (TypeError, ValueError):
+        raise ValueError("La cantidad debe ser un número entero.")
+    if quantity_parts <= 0:
+        raise ValueError("La cantidad debe ser mayor que cero.")
+
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT material_id FROM material WHERE serie = %s", (serie,)
+            )
+            if cursor.fetchone() is not None:
+                raise ValueError(f"El paquete '{serie}' ya está registrado.")
+
+            cursor.execute(
+                "INSERT INTO material (serie, quantity_parts, status_id) "
+                "VALUES (%s, %s, 1)",
+                (serie, quantity_parts),
+            )
+            new_id = cursor.lastrowid
+        conn.commit()
+        return new_id
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def toggle_material_status(material_id, new_status):
+    """Habilita (1) o deshabilita (2) un material."""
+    if new_status not in (1, 2):
+        raise ValueError("Estado no válido (solo 1 o 2).")
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE material SET status_id = %s WHERE material_id = %s",
+                (new_status, material_id),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("El material ya no existe en la base de datos.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+######## CONFIG MODELOS ######################################
+def get_modelos():
+    """Lista todos los modelos del proyecto activo."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT project_id FROM project WHERE status_id = 1 LIMIT 1"
+            )
+            project = cursor.fetchone()
+            if not project:
+                return []
+
+            cursor.execute(
+                "SELECT model_id, name, quantity, status_id "
+                "FROM model WHERE project_id = %s "
+                "ORDER BY model_id DESC",
+                (project[0],),
+            )
+            return cursor.fetchall()
+    except Exception:
+        raise
+
+
+def save_modelo(name, quantity):
+    """Registra un nuevo modelo en el proyecto activo.
+    Siempre replica el comportamiento de new_model():
+    - Todos los modelos existentes pasan a status_id = 2 (deshabilitado)
+    - El nuevo modelo se crea con status_id = 1 (habilitado)
+    """
+    name = name.strip().upper()
+    if not name:
+        raise ValueError("El nombre del modelo no puede estar vacío.")
+
+    try:
+        quantity = int(quantity)
+    except (TypeError, ValueError):
+        raise ValueError("La cantidad debe ser un número entero.")
+    if quantity <= 0:
+        raise ValueError("La cantidad debe ser mayor que cero.")
+
+    try:
+        with conn.cursor() as cursor:
+            # Evitar duplicados
+            cursor.execute("SELECT model_id FROM model WHERE name = %s", (name,))
+            if cursor.fetchone() is not None:
+                raise ValueError(f"El modelo '{name}' ya está registrado.")
+
+            # Proyecto activo
+            cursor.execute(
+                "SELECT project_id FROM project WHERE status_id = 1 LIMIT 1"
+            )
+            project = cursor.fetchone()
+            if not project:
+                raise ValueError("No hay un proyecto activo en la base de datos.")
+
+            # Deshabilitar TODOS los modelos activos (igual que new_model)
+            cursor.execute("UPDATE model SET status_id = 2 WHERE status_id = 1")
+
+            # Insertar el nuevo como habilitado
+            cursor.execute(
+                "INSERT INTO model (name, quantity, project_id, status_id) "
+                "VALUES (%s, %s, %s, 1)",
+                (name, quantity, project[0]),
+            )
+            new_id = cursor.lastrowid
+        conn.commit()
+        return new_id, 1   # siempre queda habilitado
+    except Exception:
+        conn.rollback()
+        raise
+
+def activate_modelo(model_id):
+    """Habilita el modelo seleccionado y deshabilita todos los demás
+    (misma lógica que new_model()). Solo un modelo activo a la vez."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT model_id FROM model WHERE model_id = %s", (model_id,)
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("El modelo ya no existe en la base de datos.")
+
+            cursor.execute("UPDATE model SET status_id = 2 WHERE status_id = 1")
+            cursor.execute(
+                "UPDATE model SET status_id = 1 WHERE model_id = %s", (model_id,)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
